@@ -1,0 +1,26 @@
+From: HackerOS Linux System <hackeros068@gmail.com>
+Subject: [PATCH] hackeros-gaming: kernel.split_lock_mitigate domyslnie 0
+
+Domyslnie (split_lock_mitigate=1) jadro serializuje i opoznia o ~10 ms
+kazdy proces wykonujacy split lock, co powoduje mocne stuttery w
+czesci gier uruchamianych przez Proton/Wine. Edycja Gaming ustawia
+wartosc 0 (detekcja nadal loguje ostrzezenie, ale bez kary czasowej).
+Wartosc mozna zmienic w runtime: sysctl kernel.split_lock_mitigate.
+---
+
+--- a/arch/x86/kernel/cpu/bus_lock.c
++++ b/arch/x86/kernel/cpu/bus_lock.c
+@@ -47,7 +47,11 @@
+ 
+ static struct ratelimit_state bld_ratelimit;
+ 
++#ifdef CONFIG_HACKEROS_GAMING
++static unsigned int sysctl_sld_mitigate = 0;
++#else
+ static unsigned int sysctl_sld_mitigate = 1;
++#endif
+ static DEFINE_SEMAPHORE(buslock_sem, 1);
+ 
+ #ifdef CONFIG_SYSCTL
+-- 
+2.43.0
