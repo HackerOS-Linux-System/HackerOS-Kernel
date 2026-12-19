@@ -1,334 +1,178 @@
-# HackerOS Kernel (branch: cybersecurity)
+# HackerOS Kernel
 
-Build system do kompilacji zmodyfikowanego jadra Linux dla
-**HackerOS Red Team Edition** — Debian-based dystrybucji Linuksa
-stworzonej dla regularnych uzytkownikow, graczy i entuzjastow
-cybersecurity ([HackerOS-Linux-System](https://github.com/HackerOS-Linux-System)).
+Build system do kompilacji zmodyfikowanego jadra Linux dla **HackerOS**
+(Debian-based, [HackerOS-Linux-System](https://github.com/HackerOS-Linux-System)).
+Jadro jest budowane w **trzech edycjach**, z jednego repozytorium i jednego workflow:
 
-Caly proces budowy — od pobrania zrodel jadra z kernel.org, przez
-nalozenie 16-patchowego patchsetu HackerOS, generowanie kluczy
-podpisywania modulow, konfiguracje hardeningowa (Kconfig + sysctl +
-boot params), kompilacje, po zapakowanie do **dwoch** plikow `.deb`
-(jadro + naglowki) — jest zautomatyzowany w skryptach **Lua**
-uruchamianych przez `lua5.5` (lub nowsza wersje Lua).
+| Edycja | Dla kogo | Pakiet `.deb` |
+|--------|----------|---------------|
+| **cybersecurity** | pentesting, red team, forensics, analiza malware; maksymalny hardening hosta + Xen dom0 | `hackeros-kernel-cybersecurity` |
+| **gaming** | gry: PREEMPT + 1000 Hz, NTSYNC (Wine/Proton), sched_ext, BBR/CAKE, sterowniki GPU i pady | `hackeros-kernel-gaming` |
+| **official** | codzienne uzycie, baza wiekszosci edycji HackerOS; zbalansowany hardening, hibernacja, Secure Boot | `hackeros-kernel-official` |
 
----
+Wszystkie edycje bazuja na **Linux 7.3** i maja integracje z OSTree/immutable OS.
+Edycje wzajemnie sie wykluczaja (`Conflicts`/`Provides: hackeros-kernel`), wiec na
+jednym systemie jest zainstalowana dokladnie jedna.
 
-## Czym jest HackerOS Kernel?
-
-HackerOS Kernel to fork waniliowego jadra Linux (kernel.org), dostosowany
-specjalnie do edycji **cybersecurity** HackerOS — dystrybucji, ktora
-domyslnie zawiera narzedzia do pentestingu/forensics oraz hypervisor
-**Xen** do izolowanego uruchamiania niebezpiecznych probek i srodowisk
-testowych.
-
-### Trzy warstwy hardeningu
-
-To jadro nie jest "kosmetycznym" forkiem — kazda warstwa hardeningu
-realizuje cos faktycznie wykonywalnego w runtime, nie tylko deklaracje:
-
-**1. Kconfig (CONFIG_\* wkompilowane w binarke)** — generowane przez
-`scripts/kconfig.lua` na podstawie `[hardening]`/`[xen]`/
-`[cybersecurity_subsystems]` w `config.hk`: KASLR, `STACKPROTECTOR_STRONG`,
-`FORTIFY_SOURCE`, `SLAB_FREELIST_HARDENED`, page table isolation,
-retpoline, Lockdown LSM (`confidentiality`), `CONFIG_XEN_DOM0=y`,
-`CONFIG_MODULE_SIG=y`, rozszerzone moduly eBPF/forensics/crypto.
-
-**2. Runtime hardening (boot params + sysctl, ABI-stabilne)** —
-generowane przez `scripts/runtime_hardening.lua` z sekcji
-`[runtime_hardening]`: `randomize_kstack_offset=on`,
-`usbcore.authorized_default=2` (blokada BadUSB), `init_on_alloc=1`,
-`slab_nomerge` w GRUB_CMDLINE; `kernel.yama.ptrace_scope=2`,
-`kernel.kptr_restrict=2`, `net.core.bpf_jit_harden=2`,
-`kernel.unprivileged_bpf_disabled=1` i 12 innych w
-`/etc/sysctl.d/99-hackeros-cybersec.conf`. Te ustawienia sa
-**oficjalnymi, dokumentowanymi interfejsami ABI Linuksa** — stabilne
-miedzy wersjami jadra, w odroznieniu od linii kodu w srodku plikow `.c`.
-
-**3. Patchset HackerOS (35 patchy w `patches/`)** — realne, funkcjonalne
-zmiany kodu C zweryfikowane (`patch --dry-run`) na aktualnym drzewie
-`torvalds/linux`:
-
-| # | Patch | Co robi |
-|---|-------|---------|
-| 1 | branding | `CONFIG_HACKEROS_KERNEL` Kconfig flag uzywana przez patche 2-16 |
-| 2 | hardened-memory | Wymusza `HARDENED_USERCOPY` i zerowanie stosu |
-| 3 | grsecurity-inspired | Domyslne `dmesg_restrict`, Yama ptrace_scope znaczniki |
-| 4 | xen-dom0-tuning | Znacznik audytu zdarzen hypervisora dla dom0 |
-| 5 | network-forensics | Punkt integracji dla eBPF forensics w stosie sieciowym |
-| 6 | syscall-auditing | Eksportowana lista syscalli wysokiego priorytetu dla auditd |
-| 7 | randomize-kstack | Komunikat diagnostyczny (realna wartosc wymuszana przez boot param) |
-| 8 | disable-debug-ifaces | Znacznik wylaczenia `/dev/kmem` |
-| **9** | **bpf-jit-harden** | **Zmienia domyslna wartosc `bpf_jit_harden` z 0 na 2** (constant blinding, ochrona przed JIT spraying) |
-| **10** | **yama-ptrace-restricted** | **Zmienia domyslny `ptrace_scope` z 1 (RELATIONAL) na 2 (CAPABILITY)** |
-| **11** | **tcp-md5-audit** | **Audit log kazdej zmiany klucza TCP-MD5** (ochrona sesji BGP) |
-| **12** | **usb-audit** | **Audit log autoryzacji USB z VID:PID** (forensics BadUSB) |
-| **13** | **module-sig-tamper-evident** | **Audit log kazdej odmowy wczytania niepodpisanego modulu** |
-| **14** | **xen-domu-isolation** | **Audit log zdarzen "malicious frontend" w Xen netback** (DoS od domU) |
-| **15** | **ebpf-audit-trail** | **Rozszerza wbudowany `AUDIT_BPF` o PID/comm inicjatora** |
-| **16** | **lockdown-strict** | **Audit log kazdej proby zmiany poziomu lockdown przez securityfs** |
-
-Patche 9-16 (pogrubione) to **funkcjonalne zmiany semantyki**, nie tylko
-deklaracje — zmieniaja faktyczne wartosci startowe zmiennych jadra lub
-dodaja realne hooki audytowe w miejscach krytycznych dla bezpieczenstwa.
-
-### Podpisywanie modulow (prawdziwe, nie deklaratywne)
-
-`scripts/signing.lua` generuje **wlasna, trwala pare kluczy X.509 RSA
-4096** (zamiast jednorazowego klucza generowanego domyslnie przez sam
-kernel przy kazdym buildzie) i wstrzykuje `CONFIG_MODULE_SIG_KEY` do
-`.config`. Klucz jest:
-
-- zweryfikowany end-to-end: skompilowany `scripts/sign-file` z
-  rzeczywistych zrodel jadra **realnie podpisuje** plik testowy
-  (`~Module signature appended~` magic string obecny w wyniku),
-- dystrybuowany w pakiecie `.deb` (`/usr/share/hackeros-kernel/signing-key/`,
-  klucz prywatny `chmod 0600`) wraz ze skryptem
-  `hackeros-sign-module.sh <plik.ko>`, dzieki czemu **DKMS i moduly
-  out-of-tree** (np. sterowniki WiFi do wstrzykiwania pakietow,
-  rtl88xxau/rtl8812au) moga byc podpisane TYM SAMYM kluczem co jadro,
-  zamiast zostac odrzucone przy `module_sig_force=true`,
-- certyfikat publiczny gotowy do **UEFI Secure Boot MOK enrollment**
-  (`mokutil --import`).
-
-### Osobny pakiet naglowkow (DKMS-ready)
-
-Build generuje **drugi pakiet `.deb`** —
-`hackeros-kernel-headers-cybersecurity` — z naglowkami, `Module.symvers`
-i binarka `scripts/sign-file`, niezbedny do budowania modulow
-out-of-tree. Zawiera `Depends: gcc, make, binutils, libssl-dev, ...` i
-`Recommends: dkms`, oraz tworzy symlink `/lib/modules/<ver>/build`
-wymagany przez DKMS.
-
----
-
-## Wymagania
-
-### Do uruchomienia `build.lua`
-
-- **Lua 5.5 lub nowsza** (skrypt sam to weryfikuje)
-- Polaczenie z internetem (zrodla z `kernel.org`, patche testowane wzgledem `github.com/torvalds/linux`)
-- System linuksowy z narzedziami:
-
-  ```bash
-  sudo apt-get install build-essential bc flex bison libssl-dev \
-      libelf-dev dpkg-dev fakeroot xz-utils libncurses-dev \
-      curl openssl lua5.5
-  ```
-
-### Do instalacji wygenerowanych `.deb`
-
-- Debian (Testing/Stable) lub HackerOS, architektura `x86_64`/`amd64`
-- `dpkg`, `apt`, `grub2`
+Caly proces - zrodla z kernel.org, patchset, klucze podpisywania modulow, konfiguracja
+(Kconfig + sysctl + boot params), kompilacja i pakowanie do `.deb` (jadro + naglowki) -
+jest zautomatyzowany w skryptach **Wren** (`build.wren`, `scripts/*.wren`).
 
 ---
 
 ## Szybki start
 
 ```bash
-git clone <adres-tego-repozytorium> hackeros-kernel
-cd hackeros-kernel
+sudo apt-get install build-essential bc flex bison libssl-dev libelf-dev \
+    dpkg-dev fakeroot xz-utils libncurses-dev curl openssl dwarves ccache
 
-# Pelny build: zrodla + 35 patchy + klucze podpisywania + kompilacja + 2x .deb
-lua5.5 build.lua
+./hk-build                         # menu: wybierz edycje (1/2/3)
+./hk-build --edition=gaming        # od razu wybrana edycja
+./hk-build --edition=official --jobs=8
+./hk-build --list-editions
+./hk-build --help
 ```
+
+`hk-build` przy pierwszym uruchomieniu buduje maly host Wren (`tools/hkwren`, wymaga
+tylko `gcc` + `make`; zrodla Wren sa w `third_party/wren`), a potem uruchamia `build.wren`.
 
 Wynik w `dist/`:
 
 ```
-dist/hackeros-kernel-cybersecurity_7.1-hk1_amd64.deb
-dist/hackeros-kernel-headers-cybersecurity_7.1-hk1_amd64.deb
-build/keys/hackeros-signing-key.crt   <- do MOK enrollment jesli Secure Boot
+dist/hackeros-kernel-<edycja>_7.3-hk3_amd64.deb
+dist/hackeros-kernel-headers-<edycja>_7.3-hk3_amd64.deb
+build/keys/<edycja>/hackeros-signing-key.crt     <- do MOK enrollment (Secure Boot)
 ```
 
-Instalacja:
-
 ```bash
-sudo dpkg -i dist/hackeros-kernel-cybersecurity_*.deb
-sudo dpkg -i dist/hackeros-kernel-headers-cybersecurity_*.deb   # opcjonalnie, dla DKMS
+sudo dpkg -i dist/hackeros-kernel-gaming_*.deb
+sudo dpkg -i dist/hackeros-kernel-headers-gaming_*.deb   # opcjonalnie, dla DKMS
 sudo reboot
 ```
 
-Jesli uzywasz UEFI Secure Boot:
+Przydatne opcje: `--config-only` (tylko wygeneruj `.config` i raport pominietych opcji),
+`--ci-fast` (smoke-build z tinyconfig - **nie** produkcyjny), `--no-sign`, `--no-headers`,
+`--version=X.Y`, `--no-download`, `--clean`, `--keep-going`.
+
+---
+
+## Wybor edycji w GitHub Actions
+
+*Actions -> HackerOS Kernel CI -> Run workflow*:
+
+- **edition**: `all` / `cybersecurity` / `gaming` / `official`
+- **build_mode**: `smoke` (szybki `.deb`), `full` (pelny produkcyjny), `patches-only`
+- **kernel_version**: puste = `7.3`
+
+Przy `push`/`pull_request` testowane sa wszystkie trzy edycje (selftest konfiguracji,
+kompatybilnosc patchy z Linux 7.3 i z najnowszym stable, smoke-build `.deb`).
+Kazda edycja ma osobny job i osobny artefakt.
+
+---
+
+## Struktura konfiguracji
+
+```
+config.hk                    wspolne wartosci domyslne (zrodlo, wersjonowanie, OSTree, podpisywanie)
+editions/cybersecurity.hk    nadpisania edycji: patche, hardening, sysctl, boot params, kconfig_extra
+editions/gaming.hk
+editions/official.hk
+config/base.config           wspolna baza Kconfig (wszystkie edycje)
+config/editions/<ed>.config  fragment Kconfig edycji (cybersecurity: USB gadget, ftrace, LSM, Xen, hardening)
+config/ci-tiny.config        baza dla --ci-fast
+config/fragments/*.config    Twoje wlasne dodatki (scalane na koncu)
+```
+
+`config.hk` + `editions/<ed>.hk` sa scalane gleboko (listy sie zastepuja; klucz `nazwa+`
+dopisuje do listy). Dodatkowe symbole Kconfig edycji wpisujesz w sekcji `[kconfig_extra]`
+(`-> NTSYNC => m`), a po kazdym builde `logs/kconfig-dropped-<edycja>.txt` pokazuje opcje,
+ktore **nie weszly** do finalnego `.config` (brak symbolu w tej wersji jadra / niespelnione
+zaleznosci) - dzieki temu zmiany nazw symboli miedzy wersjami nie przechodza niezauwazone.
+
+Kolejnosc scalania: `x86_64_defconfig` -> `base.config` -> `config/editions/<ed>.config`
+-> fragment generowany z `.hk` -> `config/fragments/*.config` -> `make olddefconfig`.
+
+---
+
+## Co rozni edycje
+
+| | cybersecurity | gaming | official |
+|-|---------------|--------|----------|
+| Patche | 37 (cybersec + red team + OSTree + 0036 + 0039) | 9 (branding, OSTree, 0013, 0037, 0038) | 9 (branding, 0002, 0013, 0015, OSTree) |
+| Lockdown | `confidentiality` | dostepny, niewymuszany | dostepny, niewymuszany |
+| Preempt / HZ | domyslne | PREEMPT + 1000 Hz | PREEMPT_DYNAMIC + 250 Hz |
+| Sterowniki GPU/pady | podstawowe | AMDGPU/i915/Xe/Nouveau, Steam/PS/Nintendo/Xbox | AMDGPU/i915/Xe/Nouveau |
+| Specjalne | Xen dom0/domU, USB gadget HID, kprobes/uprobes, audit, CAN/NFC/SDR/802.15.4, forensics FS | NTSYNC, sched_ext, MGLRU, zram/zswap, BBR+FQ, CAKE, BFQ | zswap, MGLRU, hibernacja, BBR/CAKE jako moduly |
+| `vm.max_map_count` | domyslne | 2147483642 (+ patch 0037) | 1048576 |
+| `split_lock_mitigate` | domyslne | 0 (patch 0038) | domyslne |
+| `kptr_restrict` | 2 (+ patch 0039) | 1 | 1 |
+| Usuwanie starych jader w postinst | tak | **nie** | **nie** |
+| Boot params | `mitigations=auto,nosmt`, `init_on_free=1`, `usbcore.authorized_default=2`, IOMMU, ... | `transparent_hugepage=madvise`, `preempt=full`, `amd_pstate=active` | `init_on_alloc=1`, `slab_nomerge`, ... |
+
+Edycje **gaming** i **official** nie wlaczaja patchy red team ani `lockdown=confidentiality`
+(psuloby sterowniki zewnetrzne, hibernacje i narzedzia debugujace). Opcja
+`mitigations=` w edycji gaming domyslnie zostawia mitygacje wlaczone; mozesz zmienic na
+`off` w `editions/gaming.hk` ([runtime_hardening] -> boot_params), kosztem bezpieczenstwa.
+
+---
+
+## Trzy warstwy (jak dotychczas)
+
+1. **Kconfig** (`scripts/kconfig.wren`): flagi `[hardening]`, `[xen]`, `[cybersecurity_subsystems]`,
+   `[gaming]`, `[kconfig_extra]` -> `CONFIG_*`. Nazwy symboli sa zgodne z Linux 7.3
+   (`MITIGATION_RETPOLINE`, `MITIGATION_PAGE_TABLE_ISOLATION`, `KSTACK_ERASE`,
+   `KMALLOC_PARTITION_RANDOM`, `USB_CONFIGFS_*`, ...).
+2. **Runtime** (`scripts/runtime_hardening.wren`): `/etc/sysctl.d/99-hackeros-<ed>.conf`,
+   fragment `GRUB_CMDLINE_LINUX_DEFAULT`, `/etc/modprobe.d/` (blacklist),
+   `/etc/modules-load.d/`, reguly auditd.
+3. **Patchset** (`patches/`): realne zmiany kodu C weryfikowane na zrodlach Linux 7.3
+   (aplikowanie + kompilacja zmienionych plikow).
+
+### Podpisywanie modulow
+
+`scripts/signing.wren` generuje trwala pare kluczy X.509 RSA 4096 (osobna dla kazdej edycji),
+wstrzykuje `CONFIG_MODULE_SIG_KEY` i dodaje klucz + `hackeros-sign-module.sh` do pakietu
+(`/usr/share/hackeros-kernel/signing-key/`, klucz prywatny `0600`), aby DKMS/moduly
+out-of-tree mogly byc podpisane tym samym kluczem. **Uwaga:** klucz prywatny jest wewnatrz
+`.deb`, wiec nie publikuj `.deb` z buildow, ktorym chcesz zaufac jako zrodlu podpisu
+modulow - albo ustaw `signing.install_key_for_dkms => false`.
+
+---
+
+## Testy
 
 ```bash
-sudo mokutil --import build/keys/hackeros-signing-key.crt
-# nastepnie zrestartuj i potwierdz enrollment w MOK Manager (niebieski ekran UEFI)
+bin/hkwren scripts/selftest.wren                      # spojnosc konfiguracji (bez sieci)
+./hk-test-patches --edition=all --version=7.3         # patche vs. Linux 7.3 z GitHub
+./hk-test-patches --edition=gaming --latest           # vs. najnowszy stable z kernel.org
+./hk-test-patches --edition=all --local=./src/linux   # vs. lokalne drzewo (offline)
 ```
 
-**Co dzieje sie podczas instalacji `.deb`:**
+## Aktualizacja do nowej wersji jadra
 
-1. **Backup** biezacego `grub.cfg` i `/etc/default/grub` do `/var/lib/hackeros-kernel/` (rollback safety net).
-2. Wgrywa `/etc/sysctl.d/99-hackeros-cybersec.conf` (16 ustawien runtime hardening).
-3. Dopisuje boot params (`randomize_kstack_offset=on`, `usbcore.authorized_default=2`, ...) do `GRUB_CMDLINE_LINUX_DEFAULT` — **bez nadpisywania** istniejacych parametrow.
-4. Usuwa zainstalowane pakiety `linux-image-*` (stare jadro Debiana).
-5. Generuje `initramfs`, aktualizuje GRUB, ustawia HackerOS Kernel jako **domyslny**.
-6. Wykrywa Xen Hypervisor i informuje o gotowosci dom0.
-7. Jesli moduly sa podpisane — wyswietla instrukcje MOK enrollment.
+Obecnie: **Linux 7.3** (stabilny od 2026-10-18; 7.4 jest w fazie RC). Gdy wyjdzie nowa seria:
 
----
+1. `./hk-test-patches --edition=all --version=<X.Y> --verbose` - napraw patche, ktore sie nie aplikuja,
+2. zmien `base_version` / `min_version` w `config.hk`,
+3. `./hk-build --edition=<ed> --config-only` i przejrzyj `logs/kconfig-dropped-<ed>.txt`,
+4. dopiero wtedy pelny build.
 
-## Opcje `build.lua`
+## Wymagania
 
-```text
-lua5.5 build.lua [opcje]
+Do builda: `gcc`, `make`, `bc`, `flex`, `bison`, `libssl-dev`, `libelf-dev`, `dpkg-dev`,
+`xz-utils`, `curl`, `openssl`; zalecane `dwarves` (pahole - bez niego wylaczone sa BTF i
+sched_ext) oraz `gcc-<ver>-plugin-dev` (dla `KSTACK_ERASE`). Do instalacji `.deb`: Debian
+Testing/Stable lub HackerOS, `amd64`, `grub2`.
 
-  --version=X.Y    Wymusza konkretna wersje jadra Linux (np. 7.1, 7.2, 8.0)
-  --no-download     Nie sciaga zrodel - wymaga, by byly juz w src/
-  --skip-patches     Pomija patchset HackerOS (tryb debug/porownawczy)
-  --jobs=N            Nadpisuje liczbe wątkow kompilacji
-  --config=PATH       Inny plik .hk niz config.hk
-  --keep-going        Kontynuuje mimo bledow niekrytycznych (patche/headers/signing)
-  --no-sign            Pomija generowanie kluczy i podpisywanie modulow
-  --no-headers          Nie buduje odrebnego pakietu naglowkow
-  --ci-fast              Preset szybkiego smoke-buildu (config/ci-tiny.config,
-                         bez Xen/signing/headers) - uzywane przez CI do
-                         weryfikacji, ze patchset realnie sie KOMPILUJE
-  --help, -h               Wyswietla pomoc
-```
+## Znane ograniczenia
 
-`--keep-going` jest realnie respektowane w 5 miejscach krytycznej
-sciezki builda (patche, generowanie `.config`, klucze podpisywania,
-naglowki, pakowanie headers) — przy bledzie niekrytycznym build
-kontynuuje z ostrzezeniem zamiast przerywac caly proces.
-
-### Wsparcie dla wersji Linuksa (7.1+)
-
-Jesli `[source].auto_latest = true` (domyslnie), `build.lua` **sam
-odpytuje `kernel.org/releases.json`** i wybiera najnowsza dostepna
-wersje stabilna >= `min_version`. Patchset jest zaprojektowany
-defensywnie (forward declarations, append-only gdzie mozliwe, anchor
-na stabilnych liniach jak deklaracje zmiennych modulowych) wlasnie
-dlatego, zeby przetrwac przyszle wydania bez edycji.
-
----
-
-## CI: testy patchy + budowa .deb
-
-```bash
-# Testuje wszystkie 35 patchy wzgledem najnowszej stabilnej wersji z kernel.org
-lua5.5 scripts/test_patches.lua --verbose
-
-# Testuje wzgledem konkretnej wersji
-lua5.5 scripts/test_patches.lua --version=7.2
-
-# Testuje wzgledem lokalnie pobranych zrodel (offline)
-lua5.5 scripts/test_patches.lua --local=./src/linux
-
-# Smoke-build: realna kompilacja z PELNYM patchsetem na minimalnym .config
-# (bez Xen/signing/headers) - weryfikuje, ze patche nie tylko sie NAKLADAJA,
-# ale rowniez SIE KOMPILUJA. Kilka-kilkanascie minut.
-lua5.5 build.lua --ci-fast
-```
-
-`.github/workflows/ci.yml` uruchamia automatycznie:
-
-| Job | Kiedy | Co robi |
-|-----|-------|---------|
-| `lua-syntax` | kazdy push/PR | `luac -p` na wszystkich `.lua` + smoke test parsera `config.hk` |
-| `patch-compat-latest` | codziennie + push/PR | `test_patches.lua` na najnowszej stabilnej wersji |
-| `patch-compat-versions` | codziennie + push/PR | `test_patches.lua` na matrycy konkretnych wersji (`7.1`, ...) |
-| `shell-check` | push/PR | Walidacja configu i przygotowania skryptow `.deb` |
-| **`build-deb-smoke`** | **codziennie + push/PR** | **`build.lua --ci-fast`: realna kompilacja + pakiet `.deb`, upload jako artefakt** |
-| **`build-deb-full`** | **co tydzien (niedziela) + recznie** | **Pelny produkcyjny build: Xen + signing + headers, 2x `.deb`** |
-| `notify-on-failure` | przy niezgodnosci patcha | Auto-tworzy GitHub Issue z instrukcja naprawy |
-
-**`build-deb-smoke`** zlapal realny blad podczas tworzenia tego projektu:
-patch USB (0012) nakladal sie czysto (`patch --dry-run` = OK), ale nie
-kompilowal sie na rzeczywistym tagu `v7.1` (`incompatible-pointer-types`,
-bo forward declaration trafila przed `#include <linux/usb.h>`). Sam test
-nakladania nigdy by tego nie wykryl — to jest powod, dla ktorego smoke-build
-jest osobnym, rownie waznym etapem CI co testy patchy.
-
-**Reczne wywolanie** (zakladka Actions → "Run workflow"):
-- `build_mode: smoke` — szybki build na minimalnym configu (domyslny)
-- `build_mode: full` — pelny produkcyjny build z Xen/signing/headers
-- `kernel_version` — opcjonalnie wymusza konkretna wersje (np. `7.2`)
-
-Wygenerowane pakiety `.deb` sa dostepne jako artefakty workflow (zakladka
-"Summary" konkretnego przebiegu → "Artifacts"), przechowywane 14 dni
-(smoke) lub 30 dni (full).
-
----
-
-## Struktura projektu
-
-```
-.
-├── build.lua                       # Glowny skrypt budujacy (8 krokow)
-├── config.hk                       # Konfiguracja w formacie .hk
-├── scripts/
-│   ├── utils.lua                    # Logging, shell, wersjonowanie
-│   ├── hk_parser.lua                 # Parser formatu .hk (z obsługa literal keys)
-│   ├── source.lua                     # Pobieranie/auto-detekcja wersji jadra
-│   ├── patches.lua                     # Nakladanie 16-patchowego patchsetu
-│   ├── kconfig.lua                      # CONFIG_* z [hardening]/[xen]/[cybersecurity_subsystems]
-│   ├── runtime_hardening.lua             # sysctl.d + GRUB_CMDLINE z [runtime_hardening]
-│   ├── signing.lua                        # Generowanie kluczy X.509 + CONFIG_MODULE_SIG_KEY
-│   ├── compile.lua                         # Kompilacja + DESTDIR (jadro) + HEADERS_DESTDIR
-│   ├── deb_package.lua                      # 2x .deb: jadro + naglowki, rollback-aware postinst
-│   └── test_patches.lua                      # CI: test kompatybilnosci patchy
-├── patches/                         # 35 patchy (8 podstawowych + 8 funkcjonalnych)
-├── config/
-│   ├── base.config                  # Bazowy .config
-│   └── fragments/                    # Opcjonalne dodatkowe fragmenty .config
-├── debian/                          # Dokumentacja pakietowania
-├── src/                             # Zrodla jadra (sciagane automatycznie)
-├── .github/workflows/
-│   └── ci.yml                          # CI: testy patchy + smoke/full build .deb
-└── docs/
-    └── ARCHITECTURE.md               # Architektura build systemu
-```
-
----
-
-## Format `.hk`
-
-`config.hk` jest napisany w formacie **`.hk`** — natywnym formacie
-konfiguracji ekosystemu HackerOS. Pelna specyfikacja:
-<https://hackeros-linux-system.github.io/HackerOS-Website/tools-docs/hk.html>
-
-Parser (`scripts/hk_parser.lua`) wspiera sekcje, zagniezdzanie
-myslnikowe (`->`, `-->`, `--->`), klucze kropkowe, tablice, interpolacje
-`${sekcja.klucz}` / `${env:VAR}`, oraz **literalne klucze w cudzyslowach**
-(np. `"net.ipv4.tcp_syncookies" => 1`) — niezbedne do zapisania nazw
-sysctl bez przypadkowego tworzenia zagniezdzenia `net.ipv4.tcp_syncookies`.
-
----
-
-## Dostosowywanie builda
-
-Wszystkie decyzje builda sa w **`config.hk`**:
-
-- `[hardening]` / `[xen]` / `[cybersecurity_subsystems]` → CONFIG_* (kconfig.lua)
-- `[runtime_hardening].boot_params` / `.sysctl` → GRUB_CMDLINE + sysctl.d (runtime_hardening.lua)
-- `[signing]` → generowanie i instalacja kluczy podpisywania modulow
-- `[headers_package]` → wlaczenie/wylaczenie pakietu naglowkow DKMS
-- `[patches].apply_order` → lista i kolejnosc patchy
-
-Dla zmian na poziomie samego jadra dodaj plik `*.config` do
-`config/fragments/` — zostanie automatycznie scalony.
-
----
-
-## Bezpieczenstwo i odpowiedzialnosc
-
-To jadro jest przeznaczone do pracy badawczej, edukacyjnej i
-profesjonalnej w cybersecurity. `module_sig_force=true` w polaczeniu z
-`signing.sign_modules=true` daje pelna ochrone integralnosci modulow,
-ale wymaga MOK enrollment na systemach z UEFI Secure Boot. Domyslnie
-`module_sig_force=false`, zeby unikac blokady przy pierwszej instalacji.
-
----
+- Pakiet `-headers` zawiera `.config`, `Module.symvers`, naglowki UAPI i `sign-file`, ale nie
+  pelne drzewo budowy modulow (Makefile/scripts/include) - pelne wsparcie DKMS wymaga rozszerzenia
+  `Compile.installHeadersToDestdir`.
+- Czesc patchy (np. 0004, 0005, 0006, 0008, 0035) to znaczniki/stale dokumentujace funkcje,
+  bez zmiany zachowania jadra; funkcjonalne zmiany to m.in. 0009, 0010, 0013, 0015, 0037-0039.
+- Pelna kompilacja produkcyjna wymaga zwykle 1-3 h na runnerze 4-vCPU.
 
 ## Licencja
 
-Jadro Linux jest objete licencja **GPL-2.0**. Patche i build system
-HackerOS Kernel sa dystrybuowane na tych samych zasadach.
-
----
-
-## Autor / kontakt
-
-**HackerOS Linux System** — <hackeros068@gmail.com>
-<https://hackeros-linux-system.github.io/HackerOS-Website/>
+Patche i build system: MPL-2.0 (patrz `LICENSE`). Jadro Linux: GPL-2.0. `third_party/wren`: MIT.
