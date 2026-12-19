@@ -18,7 +18,7 @@ xattr dla OSTree commit metadata.
 +
 +#ifdef CONFIG_HACKEROS_OSTREE
 +/* HackerOS OSTree: overlayfs xattr zachowanie dla debian-ostree.
-+ * hackeros_ovl_ostree_xattr: zachowuje user.ostree.*/trusted.ostree.*
++ * hackeros_ovl_ostree_xattr: zachowuje user.ostree.* oraz trusted.ostree.*
 + * podczas copy-up (wymagane dla commit signing i rollback). */
 +static __maybe_unused int hackeros_ovl_ostree_xattr __read_mostly = 1;
 +static const int hackeros_overlayfs_ostree_present __initconst = 1;
