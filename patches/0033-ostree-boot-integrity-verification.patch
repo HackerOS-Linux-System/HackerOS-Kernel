@@ -1,19 +1,17 @@
 From: HackerOS Linux System <hackeros068@gmail.com>
-Subject: [PATCH 33/35] hackeros: OSTree boot integrity verification w IMA
+Subject: [PATCH] hackeros: OSTree boot integrity verification w IMA
 
 Integruje IMA z OSTree boot verification: weryfikacja commit hash
 podczas startu, IMA appraisal dla OSTree-signed commits, audit
 trail dla kazdego deployment switch.
-
+Kontekst hunka odswiezony pod Linux 7.3 (DEFINE_LSM z .id/.init/.blobs).
 ---
- security/integrity/ima/ima_main.c | 9 +++++++++
- 1 file changed, 9 insertions(+)
 
 --- a/security/integrity/ima/ima_main.c
 +++ b/security/integrity/ima/ima_main.c
-@@ -1339,3 +1339,12 @@
- 	/* Start IMA after the TPM is available */
- 	.initcall_late = init_ima,
+@@ -1404,3 +1404,12 @@
+ 	.initcall_late_sync = init_ima,
+ #endif
  };
 +
 +#ifdef CONFIG_HACKEROS_OSTREE
@@ -24,5 +22,5 @@ trail dla kazdego deployment switch.
 +static __maybe_unused int hackeros_ima_ostree_enforce __read_mostly = 1;
 +static const int hackeros_ima_ostree_present __initconst = 1;
 +#endif /* CONFIG_HACKEROS_OSTREE */
---
+-- 
 2.43.0
