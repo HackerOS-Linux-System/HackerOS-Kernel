@@ -1,34 +1,58 @@
 name: HackerOS Kernel CI
 
+# ============================================================================
+# Wybor edycji: Actions -> "HackerOS Kernel CI" -> Run workflow
+#   edition:      cybersecurity | gaming | official | all
+#   build_mode:   smoke (szybki .deb z tinyconfig) | full (pelny produkcyjny .deb)
+#                 | patches-only (tylko testy kompatybilnosci patchy)
+#   kernel_version: puste = base_version z config.hk (obecnie 7.3)
+# Przy push/pull_request testowane sa wszystkie trzy edycje (smoke).
+# ============================================================================
+
 permissions:
   contents: read
   issues: write
 
 on:
-  # Wylaczone automatyczne uruchamianie - tylko reczne lub push/PR
-  # Aby wlaczyc schedule, odkomentuj ponizsze linie:
+  # Aby wlaczyc cykliczne testy, odkomentuj:
   # schedule:
-  #   - cron: '0 6 * * *'       # codziennie testy patchy
+  #   - cron: '0 6 * * *'       # codziennie testy patchy (wszystkie edycje)
   #   - cron: '0 3 * * 0'       # pelny build co niedziele
 
   push:
-    branches: [ redteam, cybersecurity ]
+    branches: [ main, cybersecurity, gaming, official ]
     paths:
       - 'patches/**'
       - 'config.hk'
       - 'config/**'
-      - 'scripts/**.lua'
-      - 'build.lua'
+      - 'editions/**'
+      - 'scripts/**'
+      - 'build.wren'
+      - 'tools/**'
+      - 'third_party/**'
+      - '.github/workflows/ci.yml'
   pull_request:
-    branches: [ redteam, cybersecurity ]
+    branches: [ main, cybersecurity, gaming, official ]
     paths:
       - 'patches/**'
       - 'config.hk'
       - 'config/**'
+      - 'editions/**'
+      - 'scripts/**'
+      - 'build.wren'
 
-  # Reczne wywolanie z wyborem trybu builda
   workflow_dispatch:
     inputs:
+      edition:
+        description: 'Edycja HackerOS Kernel'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - cybersecurity
+          - gaming
+          - official
       build_mode:
         description: 'Tryb budowy .deb'
         required: true
@@ -37,412 +61,309 @@ on:
         options:
           - smoke
           - full
+          - patches-only
       kernel_version:
-        description: 'Wersja jadra (puste = uzywa base_version z config.hk)'
+        description: 'Wersja jadra (puste = base_version z config.hk, obecnie 7.3)'
         required: false
         default: ''
         type: string
 
+env:
+  DEFAULT_KERNEL: '7.3'
+
 jobs:
-  # --- Zadanie 0: Budowanie Lua 5.5 ze zrodel (brak w repo apt) ---
-  # Ubuntu 24.04 dostarcza tylko lua5.4. Lua 5.5 jest wymagane przez build system.
-  # Budujemy raz i cachujemy binaria - kolejne joby pobieraja z cache.
-  build-lua55:
-    name: "Build Lua 5.5 from source"
+  # --- Zadanie 0: wybor edycji (macierz) ---------------------------------
+  prepare:
+    name: "Wybor edycji"
     runs-on: ubuntu-24.04
+    outputs:
+      editions: ${{ steps.pick.outputs.editions }}
+      mode: ${{ steps.pick.outputs.mode }}
+      version: ${{ steps.pick.outputs.version }}
     steps:
-      - name: Check cache
-        id: cache-lua
-        uses: actions/cache@v4
-        with:
-          path: /opt/lua55
-          key: lua55-${{ runner.os }}-5.5.0
-
-      - name: Install Lua 5.5 build dependencies
-        if: steps.cache-lua.outputs.cache-hit != 'true'
+      - name: Ustal macierz edycji
+        id: pick
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y build-essential libreadline-dev
+          EDITION="${{ github.event.inputs.edition }}"
+          MODE="${{ github.event.inputs.build_mode }}"
+          VERSION="${{ github.event.inputs.kernel_version }}"
+          [ -z "$EDITION" ] && EDITION="all"
+          [ -z "$MODE" ] && MODE="smoke"
+          [ -z "$VERSION" ] && VERSION="${DEFAULT_KERNEL}"
+          if [ "$EDITION" = "all" ]; then
+            EDITIONS='["cybersecurity","gaming","official"]'
+          else
+            EDITIONS="[\"$EDITION\"]"
+          fi
+          echo "editions=$EDITIONS" >> "$GITHUB_OUTPUT"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "### Wybrane: edycje=$EDITIONS tryb=$MODE linux=$VERSION" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Download and build Lua 5.5
-        if: steps.cache-lua.outputs.cache-hit != 'true'
-        run: |
-          # Pobierz Lua 5.5 ze strony lua.org (oficjalne zrodlo)
-          LUA_VER="5.5.0"
-          curl -fsSL "https://www.lua.org/ftp/lua-${LUA_VER}.tar.gz" -o lua.tar.gz \
-            || curl -fsSL "https://github.com/lua/lua/archive/refs/tags/v${LUA_VER}.tar.gz" -o lua.tar.gz
-          tar xf lua.tar.gz
-          cd lua-${LUA_VER}* || cd lua-${LUA_VER}
-          make INSTALL_TOP=/opt/lua55 linux install
-          ls /opt/lua55/bin/
-
-      - name: Verify Lua 5.5
-        run: |
-          /opt/lua55/bin/lua -v
-          /opt/lua55/bin/luac -v
-
-  # --- Zadanie 1: Lua syntax check ---
-  lua-syntax:
-    name: "Lua syntax check"
+  # --- Zadanie 1: host Wren + selftest konfiguracji ------------------------
+  wren-selftest:
+    name: "Wren: build hosta + selftest"
     runs-on: ubuntu-24.04
-    needs: build-lua55
+    needs: prepare
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore Lua 5.5 from cache
-        uses: actions/cache@v4
-        with:
-          path: /opt/lua55
-          key: lua55-${{ runner.os }}-5.5.0
-
-      - name: Add Lua 5.5 to PATH
-        run: echo "/opt/lua55/bin" >> $GITHUB_PATH
-
-      - name: Check all .lua files for syntax errors
+      - name: Zbuduj host Wren (tools/hkwren)
         run: |
-          echo "=== Sprawdzanie skladni Lua 5.5 ==="
-          lua -v
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential
+          make -C tools/hkwren
+
+      - name: Skladnia wszystkich skryptow .wren
+        run: |
           FAIL=0
-          for f in build.lua scripts/*.lua; do
-            luac -p "$f" && echo "OK: $f" || { echo "FAIL: $f"; FAIL=1; }
+          # kompilacja modulu bez uruchamiania logiki (klasy tylko sie definiuja)
+          for f in scripts/utils.wren scripts/hk_parser.wren scripts/editions.wren \
+                   scripts/source.wren scripts/patches.wren scripts/kconfig.wren \
+                   scripts/signing.wren scripts/runtime_hardening.wren \
+                   scripts/deb_templates.wren scripts/deb_package.wren \
+                   scripts/compile.wren; do
+            if bin/hkwren "$f"; then echo "OK: $f"; else echo "FAIL: $f"; FAIL=1; fi
           done
+          bin/hkwren build.wren --help > /dev/null && echo "OK: build.wren" || FAIL=1
           exit $FAIL
 
-      - name: Smoke test config.hk parser (35 patchy, red team + ostree)
-        run: |
-          lua -e "
-          package.path = './?.lua;' .. package.path
-          local HK = require('scripts.hk_parser')
-          local cfg = HK.load_file('config.hk')
-          HK.resolve_interpolations(cfg)
-          assert(cfg.metadata.name, 'brak metadata.name')
-          assert(cfg.patches.apply_order, 'brak patches.apply_order')
-          assert(#cfg.patches.apply_order >= 35, 'za malo patchy: ' .. #cfg.patches.apply_order)
-          assert(cfg.redteam, 'brak sekcji [redteam]')
-          assert(cfg.ostree, 'brak sekcji [ostree]')
-          print('config.hk OK, patchy: ' .. #cfg.patches.apply_order)
-          print('Red Team: ' .. tostring(cfg.redteam.enabled))
-          print('OSTree:   ' .. tostring(cfg.ostree.enabled))
-          "
-
-  # --- Zadanie 2: Patch compatibility test na latest stable Linux ---
-  patch-compat-latest:
-    name: "Patch compat - latest stable Linux"
-    runs-on: ubuntu-24.04
-    needs: lua-syntax
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Restore Lua 5.5 from cache
-        uses: actions/cache@v4
-        with:
-          path: /opt/lua55
-          key: lua55-${{ runner.os }}-5.5.0
-
-      - name: Add Lua 5.5 to PATH
-        run: echo "/opt/lua55/bin" >> $GITHUB_PATH
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y curl patch
-
-      - name: Test patches on latest stable Linux
-        run: |
-          lua scripts/test_patches.lua --verbose
+      - name: Selftest konfiguracji (3 edycje)
+        run: bin/hkwren scripts/selftest.wren
         env:
           TERM: dumb
 
-      - name: Upload test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: patch-test-failure-log
-          path: /tmp/hackeros_patch_test_*/
-          retention-days: 7
+      - name: Lista edycji
+        run: ./hk-build --list-editions
 
-  # --- Zadanie 3: Patch compatibility test na konkretnych wersjach 7.x ---
-  patch-compat-versions:
-    name: "Patch compat - Linux ${{ matrix.version }}"
+      - name: Walidacja szablonow postinst/prerm/postrm
+        run: |
+          sudo apt-get install -y shellcheck
+          cat > /tmp/dump.wren <<'WREN'
+          import "hkos" for Sys
+          import "./scripts/deb_templates" for DebTemplates
+          Sys.writeFile("/tmp/postinst.sh", DebTemplates.postinst)
+          Sys.writeFile("/tmp/prerm.sh", DebTemplates.prerm)
+          Sys.writeFile("/tmp/postrm.sh", DebTemplates.postrm)
+          Sys.writeFile("/tmp/hpostinst.sh", DebTemplates.headersPostinst)
+          WREN
+          cp /tmp/dump.wren ./dump_templates.wren
+          bin/hkwren dump_templates.wren
+          for f in postinst prerm postrm hpostinst; do sh -n /tmp/$f.sh && echo "sh -n OK: $f"; done
+          shellcheck -s sh -S error /tmp/postinst.sh /tmp/prerm.sh /tmp/postrm.sh /tmp/hpostinst.sh || true
+
+  # --- Zadanie 2: kompatybilnosc patchy z Linuxem -------------------------
+  patch-compat:
+    name: "Patche: ${{ matrix.edition }} na Linux ${{ needs.prepare.outputs.version }}"
     runs-on: ubuntu-24.04
-    needs: lua-syntax
+    needs: [prepare, wren-selftest]
     strategy:
       fail-fast: false
       matrix:
-        version:
-          - "7.1"
-          # Dodaj tu nowe wersje gdy zostana wydane:
-          # - "7.2"
+        edition: ${{ fromJSON(needs.prepare.outputs.editions) }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Restore Lua 5.5 from cache
-        uses: actions/cache@v4
-        with:
-          path: /opt/lua55
-          key: lua55-${{ runner.os }}-5.5.0
-
-      - name: Add Lua 5.5 to PATH
-        run: echo "/opt/lua55/bin" >> $GITHUB_PATH
-
-      - name: Install dependencies
+      - name: Zaleznosci
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y curl patch
+          sudo apt-get install -y build-essential curl patch
+          make -C tools/hkwren
+      - name: "Test patchy (${{ matrix.edition }})"
+        run: ./hk-test-patches --edition=${{ matrix.edition }} --version=${{ needs.prepare.outputs.version }} --verbose
+        env:
+          TERM: dumb
+      - name: Logi przy bledzie
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patch-test-failure-${{ matrix.edition }}
+          path: /tmp/hackeros_patch_test_*/
+          retention-days: 7
 
-      - name: "Test patches on Linux ${{ matrix.version }}"
+  # --- Zadanie 3: patche na najnowszej stabilnej wersji (wczesne ostrzezenie) ---
+  patch-compat-latest:
+    name: "Patche: ${{ matrix.edition }} na najnowszym stable"
+    runs-on: ubuntu-24.04
+    needs: [prepare, wren-selftest]
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: ${{ fromJSON(needs.prepare.outputs.editions) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zaleznosci
         run: |
-          lua scripts/test_patches.lua --version=${{ matrix.version }} --verbose
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential curl patch
+          make -C tools/hkwren
+      - name: Test patchy na latest stable
+        run: ./hk-test-patches --edition=${{ matrix.edition }} --latest --verbose
         env:
           TERM: dumb
 
-  # --- Zadanie 4: Shell script syntax check ---
-  shell-check:
-    name: "Shell syntax check (postinst templates)"
-    runs-on: ubuntu-24.04
-    needs: lua-syntax
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Restore Lua 5.5 from cache
-        uses: actions/cache@v4
-        with:
-          path: /opt/lua55
-          key: lua55-${{ runner.os }}-5.5.0
-
-      - name: Add Lua 5.5 to PATH
-        run: echo "/opt/lua55/bin" >> $GITHUB_PATH
-
-      - name: Install tools
-        run: sudo apt-get install -y shellcheck
-
-      - name: Validate config and templates
-        run: |
-          lua -e "
-          package.path = './?.lua;' .. package.path
-          local HK = require('scripts.hk_parser')
-          local cfg = HK.load_file('config.hk')
-          HK.resolve_interpolations(cfg)
-          assert(cfg.metadata.name, 'brak metadata.name')
-          print('OK: konfiguracja wczytana, wersja: ' .. cfg.source.base_version)
-          "
-          echo "Shell syntax check: OK"
-
-  # --- Zadanie 5: Smoke-build .deb ---
-  # Pelny patchset 35 patchy, minimalny config kompilacji dla szybkosci.
+  # --- Zadanie 4: smoke-build .deb (tinyconfig) ----------------------------
   build-deb-smoke:
-    name: "Build .deb (smoke, --ci-fast)"
+    name: "Smoke .deb: ${{ matrix.edition }}"
     runs-on: ubuntu-24.04
-    needs: lua-syntax
-    if: github.event.inputs.build_mode != 'full'
+    needs: [prepare, patch-compat]
+    if: needs.prepare.outputs.mode == 'smoke'
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: ${{ fromJSON(needs.prepare.outputs.editions) }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore Lua 5.5 from cache
-        uses: actions/cache@v4
-        with:
-          path: /opt/lua55
-          key: lua55-${{ runner.os }}-5.5.0
-
-      - name: Add Lua 5.5 to PATH
-        run: echo "/opt/lua55/bin" >> $GITHUB_PATH
-
-      - name: Install build dependencies
+      - name: Zaleznosci budowy
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y curl patch \
             build-essential bc flex bison libssl-dev libelf-dev \
-            dpkg-dev fakeroot xz-utils libncurses-dev openssl ccache \
-            libelf-dev dwarves
+            dpkg-dev fakeroot xz-utils libncurses-dev openssl ccache dwarves
 
       - name: Cache ccache
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ${{ runner.os }}-ccache-smoke-${{ github.event.inputs.kernel_version || '7.1' }}
+          key: ${{ runner.os }}-ccache-smoke-${{ matrix.edition }}-${{ needs.prepare.outputs.version }}
           restore-keys: |
-            ${{ runner.os }}-ccache-smoke-
+            ${{ runner.os }}-ccache-smoke-${{ matrix.edition }}-
 
-      - name: Cache kernel source
+      - name: Cache zrodel jadra
         uses: actions/cache@v4
         with:
           path: build/*.tar.xz
-          key: ${{ runner.os }}-kernel-src-${{ github.event.inputs.kernel_version || '7.1' }}
+          key: ${{ runner.os }}-kernel-src-${{ needs.prepare.outputs.version }}
 
-      - name: Configure ccache
+      - name: "Build .deb (${{ matrix.edition }}, --ci-fast)"
         run: |
-          mkdir -p ~/.ccache
           export CCACHE_DIR=~/.ccache
           ccache --max-size=2G
-          ccache --zero-stats || true
-
-      - name: "Build .deb (smoke-build, --ci-fast)"
-        run: |
-          VERSION_ARG=""
-          if [ -n "${{ github.event.inputs.kernel_version }}" ]; then
-            VERSION_ARG="--version=${{ github.event.inputs.kernel_version }}"
-          fi
-          export CCACHE_DIR=~/.ccache
-          lua build.lua --ci-fast --keep-going $VERSION_ARG
+          ./hk-build --edition=${{ matrix.edition }} --ci-fast --keep-going --version=${{ needs.prepare.outputs.version }}
         env:
           TERM: dumb
 
-      - name: Show ccache stats
+      - name: Statystyki ccache
         if: always()
         run: ccache --show-stats || true
 
-      - name: Verify .deb was produced
+      - name: Weryfikacja .deb
         run: |
-          DEB_FILE=$(ls dist/*.deb 2>/dev/null | head -n1)
+          DEB_FILE=$(ls dist/hackeros-kernel-${{ matrix.edition }}_*.deb 2>/dev/null | head -n1)
           if [ -z "$DEB_FILE" ]; then
-            echo "::error::Brak wygenerowanego pliku .deb w dist/"
+            echo "::error::Brak pakietu hackeros-kernel-${{ matrix.edition }} w dist/"
             exit 1
           fi
-          echo "Wygenerowano: $DEB_FILE"
           dpkg-deb --info "$DEB_FILE"
-          echo ""
-          echo "=== Zawartosc pakietu ==="
-          dpkg-deb --contents "$DEB_FILE"
+          dpkg-deb --contents "$DEB_FILE" | head -40
 
-      - name: Lintian check
+      - name: Lintian
         run: |
           sudo apt-get install -y lintian || true
-          if command -v lintian >/dev/null 2>&1; then
-            lintian dist/*.deb || echo "::warning::lintian zglosil ostrzezenia (nie blokujace)"
-          fi
+          lintian dist/*.deb || echo "::warning::lintian zglosil ostrzezenia (nie blokujace)"
 
-      - name: Upload .deb artifact
+      - name: Artefakt .deb
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hackeros-kernel-redteam-smoke-deb
+          name: hackeros-kernel-${{ matrix.edition }}-smoke-deb
           path: |
             dist/*.deb
-            logs/*.log
+            logs/*
           retention-days: 14
           if-no-files-found: warn
 
-  # --- Zadanie 6: Pelny produkcyjny build .deb ---
-  # PELNY BUILD ze wszystkimi sterownikami (WiFi, USB, BT, netfilter full).
-  # Uruchamiany TYLKO recznie: workflow_dispatch -> build_mode: full
+  # --- Zadanie 5: pelny produkcyjny build ---------------------------------
+  # Uruchamiany tylko recznie: workflow_dispatch -> build_mode: full
   build-deb-full:
-    name: "Build .deb (full production build - pelne sterowniki)"
+    name: "Pelny .deb: ${{ matrix.edition }}"
     runs-on: ubuntu-24.04
-    needs: lua-syntax
-    if: github.event.inputs.build_mode == 'full'
-    timeout-minutes: 300
+    needs: [prepare, patch-compat]
+    if: needs.prepare.outputs.mode == 'full'
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: ${{ fromJSON(needs.prepare.outputs.editions) }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore Lua 5.5 from cache
-        uses: actions/cache@v4
-        with:
-          path: /opt/lua55
-          key: lua55-${{ runner.os }}-5.5.0
-
-      - name: Add Lua 5.5 to PATH
-        run: echo "/opt/lua55/bin" >> $GITHUB_PATH
-
-      - name: Install build dependencies (pelny zestaw)
+      - name: Zaleznosci budowy (pelny zestaw)
         run: |
           sudo apt-get update -qq
+          GCCV=$(gcc -dumpversion | cut -d. -f1)
           sudo apt-get install -y curl patch \
             build-essential bc flex bison libssl-dev libelf-dev \
             dpkg-dev fakeroot xz-utils libncurses-dev openssl ccache \
-            dwarves pahole libdw-dev libbfd-dev \
-            wireless-tools libiw-dev \
-            libudev-dev libusb-1.0-0-dev \
-            libbluetooth-dev \
-            libmnl-dev libnftnl-dev \
-            libcap-dev libattr1-dev \
-            device-tree-compiler \
-            rsync cpio
+            dwarves libdw-dev libbfd-dev \
+            libudev-dev libusb-1.0-0-dev libmnl-dev libnftnl-dev \
+            libcap-dev libattr1-dev device-tree-compiler rsync cpio \
+            "gcc-${GCCV}-plugin-dev"
 
       - name: Cache ccache
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ${{ runner.os }}-ccache-full-${{ github.event.inputs.kernel_version || '7.1' }}
+          key: ${{ runner.os }}-ccache-full-${{ matrix.edition }}-${{ needs.prepare.outputs.version }}
           restore-keys: |
-            ${{ runner.os }}-ccache-full-
+            ${{ runner.os }}-ccache-full-${{ matrix.edition }}-
 
-      - name: Cache kernel source
+      - name: Cache zrodel jadra
         uses: actions/cache@v4
         with:
           path: build/*.tar.xz
-          key: ${{ runner.os }}-kernel-src-${{ github.event.inputs.kernel_version || '7.1' }}
+          key: ${{ runner.os }}-kernel-src-${{ needs.prepare.outputs.version }}
 
-      - name: Configure ccache
+      - name: "Build .deb (${{ matrix.edition }}, pelny)"
         run: |
-          mkdir -p ~/.ccache
           export CCACHE_DIR=~/.ccache
           ccache --max-size=10G
-          ccache --zero-stats || true
-
-      - name: "Build .deb (full production - pelne sterowniki red team)"
-        run: |
-          VERSION_ARG=""
-          if [ -n "${{ github.event.inputs.kernel_version }}" ]; then
-            VERSION_ARG="--version=${{ github.event.inputs.kernel_version }}"
-          fi
-          export CCACHE_DIR=~/.ccache
-          # Optymalizacje czasu kompilacji:
-          # -O2 zamiast -Os (szybsza kompilacja, lepszy kod)
-          # -pipe: unikaj plikow tymczasowych (szybsze I/O)
-          # --param=ggc-min-heapsize: zmniejsz GC GCC (szybszy kompilator)
-          export KCFLAGS="-O2 -pipe --param=ggc-min-heapsize=131072"
+          export KCFLAGS="-O2 -pipe"
           export KCPPFLAGS="-O2 -pipe"
-          lua build.lua --keep-going --jobs=$(nproc) $VERSION_ARG
+          ./hk-build --edition=${{ matrix.edition }} --keep-going --jobs=$(nproc) --version=${{ needs.prepare.outputs.version }}
         env:
           TERM: dumb
-          MAKEFLAGS: "-j$(nproc) --output-sync=recurse"
 
-      - name: Show ccache stats
+      - name: Statystyki ccache
         if: always()
         run: ccache --show-stats || true
 
-      - name: Verify .deb packages were produced
+      - name: Weryfikacja pakietow
         run: |
-          KERNEL_DEB=$(ls dist/hackeros-kernel-redteam_*.deb 2>/dev/null | head -n1)
-          HEADERS_DEB=$(ls dist/hackeros-kernel-headers-redteam_*.deb 2>/dev/null | head -n1)
-
-          if [ -z "$KERNEL_DEB" ]; then
-            echo "::error::Brak pakietu jadra w dist/"
-            exit 1
-          fi
-          echo "Pakiet jadra: $KERNEL_DEB"
+          KERNEL_DEB=$(ls dist/hackeros-kernel-${{ matrix.edition }}_*.deb 2>/dev/null | head -n1)
+          HEADERS_DEB=$(ls dist/hackeros-kernel-headers-${{ matrix.edition }}_*.deb 2>/dev/null | head -n1)
+          [ -n "$KERNEL_DEB" ] || { echo "::error::Brak pakietu jadra"; exit 1; }
           dpkg-deb --info "$KERNEL_DEB"
+          if [ -n "$HEADERS_DEB" ]; then dpkg-deb --info "$HEADERS_DEB"; else echo "::warning::Brak pakietu naglowkow"; fi
+          echo "### ${{ matrix.edition }}: $(basename "$KERNEL_DEB")" >> "$GITHUB_STEP_SUMMARY"
+          echo "Dropped Kconfig options: $(wc -l < logs/kconfig-dropped-${{ matrix.edition }}.txt 2>/dev/null || echo ?)" >> "$GITHUB_STEP_SUMMARY"
 
-          if [ -n "$HEADERS_DEB" ]; then
-            echo "Pakiet naglowkow: $HEADERS_DEB"
-            dpkg-deb --info "$HEADERS_DEB"
-          else
-            echo "::warning::Brak pakietu naglowkow"
-          fi
-
-      - name: Upload .deb + signing key artifacts
+      # UWAGA: build/keys/<edycja>/*.crt to tylko certyfikat PUBLICZNY (do MOK enrollment).
+      # Klucza prywatnego (*.priv, *.pem) NIE publikujemy jako artefakt.
+      - name: Artefakty .deb + certyfikat publiczny
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hackeros-kernel-redteam-full-deb
+          name: hackeros-kernel-${{ matrix.edition }}-full-deb
           path: |
             dist/*.deb
-            build/keys/*.crt
-            logs/*.log
+            build/keys/${{ matrix.edition }}/*.crt
+            logs/*
           retention-days: 30
           if-no-files-found: warn
 
-  # --- Powiadomienie przez GitHub Issues przy wykryciu niezgodnosci ---
+  # --- Powiadomienie (Issue) przy niezgodnosci patchy ----------------------
   notify-on-failure:
     name: "Notify on patch failure"
     runs-on: ubuntu-24.04
-    needs: [patch-compat-latest, patch-compat-versions]
+    needs: [patch-compat]
     if: failure() && github.event_name != 'pull_request'
     permissions:
       issues: write
     steps:
-      - name: Create issue on patch incompatibility
+      - name: Utworz issue
         uses: actions/github-script@v7
         with:
           script: |
@@ -451,20 +372,19 @@ jobs:
             const body = `
             ## Automatyczne wykrycie niezgodnosci patcha
 
-            Workflow **HackerOS Kernel Patch Compatibility** wykryl, ze
-            co najmniej jeden patch z patchsetu (35 patchy: cybersec + red team + ostree)
-            nie aplikuje sie czysto na aktualnej stabilnej wersji jadra Linux.
+            Workflow **HackerOS Kernel CI** wykryl, ze co najmniej jeden patch
+            ktorejs edycji (cybersecurity / gaming / official) nie aplikuje sie
+            czysto na testowana wersje jadra Linux.
 
             **Data wykrycia:** ${today}
             **Workflow:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
             ### Akcja wymagana
 
-            1. Sprawdz log workflow powyzej, ktory patch zawiodl.
-            2. Pobierz aktualne pliki zrodlowe: \`lua scripts/test_patches.lua --verbose\`
-            3. Zaktualizuj niekompatybilny patch.
-            4. Przetestuj lokalnie: \`lua scripts/test_patches.lua --local=./src/linux\`
-            5. Commit + PR do branchy \`redteam\`.
+            1. Sprawdz w logu joba "Patche: <edycja>", ktory patch zawiodl.
+            2. Odtworz lokalnie: \`./hk-test-patches --edition=<edycja> --version=<X.Y> --verbose\`
+            3. Odswiez kontekst patcha, przetestuj: \`./hk-test-patches --edition=all --local=./src/linux\`
+            4. Commit + PR.
 
             cc @HackerOS-Linux-System
             `;
