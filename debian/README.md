@@ -1,18 +1,20 @@
 # debian/
 
-`build.lua` generuje docelowa strukture pakietu `.deb` dynamicznie w
-katalogu `debian-build/` (sciezka konfigurowalna przez `[paths].deb_workdir`
-w `config.hk`), na podstawie szablonow zdefiniowanych w
-`scripts/deb_package.lua` (sekcja `POSTINST_TEMPLATE`, `PRERM_TEMPLATE`,
-`POSTRM_TEMPLATE` oraz funkcja `generate_control`).
+`build.wren` generuje docelowa strukture pakietow `.deb` dynamicznie w katalogu
+`debian-build/<edycja>` (sciezka: `[paths].deb_workdir` w `config.hk`), na podstawie
+szablonow w `scripts/deb_templates.wren` (`postinst`, `prerm`, `postrm`, `headersPostinst`)
+oraz funkcji `generateControl_` w `scripts/deb_package.wren`.
 
-Ten katalog (`debian/`) sluzy jako miejsce na:
+Dla kazdej edycji powstaja dwa pakiety: `hackeros-kernel-<edycja>` i
+`hackeros-kernel-headers-<edycja>`. Wszystkie edycje `Provides: hackeros-kernel` i
+`Conflicts: hackeros-kernel`, wiec nie mozna zainstalowac dwoch naraz.
+Edycja cybersecurity dodatkowo zastepuje stary pakiet `hackeros-kernel-redteam`.
 
-- `changelog.template` - szablon wpisu changeloga Debiana dla nowych wydan
-  jadra (do recznego uzupelnienia przy wydaniach release, nie jest
-  uzywany automatycznie przez `build.lua`)
-- dokumentacje zasad pakietowania specyficznych dla HackerOS Kernel
+Ten katalog sluzy jako miejsce na:
 
-Jesli chcesz na trwale zmienic zawartosc `postinst`/`prerm`/`control`,
-edytuj szablony w `scripts/deb_package.lua` - tam jest jedyne miejsce
-prawdy uzywane przez build system.
+- `changelog.template` - szablon wpisu changeloga Debiana dla wydan (reczny, nieuzywany automatycznie)
+- dokumentacje zasad pakietowania
+
+Aby zmienic `postinst`/`prerm`/`control`, edytuj `scripts/deb_templates.wren` /
+`scripts/deb_package.wren` - to jedyne zrodlo prawdy. Parametry per edycja (np.
+`remove_old_kernel`) ustawia sie w `editions/<edycja>.hk` w sekcji `[package]`.
