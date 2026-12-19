@@ -1,22 +1,17 @@
 # config/fragments/
 
-Ten katalog moze zawierac dodatkowe fragmenty `.config` (pliki `*.config`)
-ktore zostana automatycznie scalone przez `build.lua` z konfiguracja bazowa
-(`config/base.config`) oraz z fragmentem auto-generowanym z `config.hk`
-(hardening / Xen / cybersecurity_subsystems).
-
-Pliki sa scalane w kolejnosci alfabetycznej, **po** fragmencie
-`hackeros-cybersecurity.config` generowanym automatycznie, wiec mozesz
-tutaj nadpisac wybrane opcje dla swojego sprzetu (np. konkretny sterownik
-WiFi do wstrzykiwania pakietow, dodatkowy modul TPM, etc.).
+Ten katalog moze zawierac dodatkowe fragmenty `.config` (pliki `*.config`), ktore
+`build.wren` automatycznie scali **na koncu** (po `config/base.config`,
+`config/editions/<edycja>.config` i fragmencie generowanym z `.hk`) - dla WSZYSTKICH edycji.
+Wiec mozesz tu nadpisac wybrane opcje dla swojego sprzetu (np. konkretny sterownik WiFi).
 
 Przykladowy fragment (`my-wifi-card.config`):
 
 ```
-CONFIG_RTL8812AU=m
 CONFIG_RT2800USB=y
 ```
 
-Pliki w tym katalogu nie sa wersjonowane w glownym `config.hk` - sa
-czysto opcjonalnym mechanizmem rozszerzania konfiguracji bez modyfikacji
-`config/base.config`.
+Fragment generowany z `.hk` trafia do `build/fragments/` (nie tutaj), wiec nie miesza sie
+miedzy edycjami. Pliki z tego katalogu nie sa wersjonowane w `config.hk`; to opcjonalny
+mechanizm rozszerzania konfiguracji bez modyfikacji `config/base.config`.
+Kolejnosc: alfabetyczna. W trybie `--ci-fast` fragmenty z tego katalogu sa pomijane.
