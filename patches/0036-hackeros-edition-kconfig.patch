@@ -1,0 +1,65 @@
+From: HackerOS Linux System <hackeros068@gmail.com>
+Subject: [PATCH] hackeros: symbole Kconfig edycji (OSTREE, CYBERSECURITY, GAMING, OFFICIAL)
+
+Definiuje brakujace symbole HACKEROS_OSTREE (uzywany przez patche
+0031-0034, ale nigdzie wczesniej niezdefiniowany - kod byl wylaczany
+przez preprocesor) oraz symbole wyboru edycji. Plik init/Kconfig.hackeros
+jest dolaczany z init/Kconfig poprzez 'source', przy stabilnej linii
+upstreamu (kernel/Kconfig.preempt), niezaleznie od patchy dopisujacych
+na koncu init/Kconfig.
+---
+
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -562,6 +562,7 @@
+ source "kernel/time/Kconfig"
+ source "kernel/bpf/Kconfig"
+ source "kernel/Kconfig.preempt"
++source "init/Kconfig.hackeros"
+ 
+ menu "CPU/Task time and stats accounting"
+ 
+--- /dev/null
++++ b/init/Kconfig.hackeros
+@@ -0,0 +1,39 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# HackerOS Kernel - symbole edycji. Wczytywane z init/Kconfig (patch 0036).
++# Symbole ustawia build.wren (scripts/kconfig.wren) na podstawie wybranej edycji.
++
++config HACKEROS_OSTREE
++	bool "HackerOS OSTree / immutable OS integration"
++	depends on HACKEROS_KERNEL
++	default y
++	help
++	  Wlacza rozszerzenia jadra dla niezmiennego systemu HackerOS
++	  (debian-ostree): dm-verity z composefs, overlayfs, weryfikacja
++	  integralnosci rozruchu (IMA) i interfejs sysfs wdrozen.
++	  Uzywane przez patche 0031-0034 (#ifdef CONFIG_HACKEROS_OSTREE).
++
++config HACKEROS_CYBERSECURITY
++	bool "HackerOS Cybersecurity Edition"
++	depends on HACKEROS_KERNEL
++	default n
++	help
++	  Edycja do testow penetracyjnych, red teamingu i forensics:
++	  maksymalny hardening, Xen dom0, narzedzia sieciowe/USB/BT.
++
++config HACKEROS_GAMING
++	bool "HackerOS Gaming Edition"
++	depends on HACKEROS_KERNEL
++	default n
++	help
++	  Edycja do gier: domyslne wartosci zorientowane na niskie
++	  opoznienia i kompatybilnosc z Proton/Wine (vm.max_map_count,
++	  split_lock_mitigate). Bezpieczne dla codziennego uzycia.
++
++config HACKEROS_OFFICIAL
++	bool "HackerOS Official Edition"
++	depends on HACKEROS_KERNEL
++	default n
++	help
++	  Edycja oficjalna do codziennego uzytku: zbalansowany hardening
++	  i szerokie wsparcie sprzetu. Baza wiekszosci edycji HackerOS.
+-- 
+2.43.0
