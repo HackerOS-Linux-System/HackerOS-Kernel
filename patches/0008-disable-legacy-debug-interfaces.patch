@@ -4,7 +4,7 @@ Subject: [PATCH 8/8] hackeros: wylaczenie przestarzalych interfejsow debug
 Dodaje znacznik potwierdzajacy intencjonalne wylaczenie
 historycznie podatnych interfejsow /dev/kmem i /dev/mem w
 domyslnej konfiguracji HackerOS Kernel (cybersecurity), zgodnie
-z fragmentem .config generowanym przez kconfig.lua.
+z fragmentem .config generowanym przez kconfig.wren.
 
 ---
  drivers/char/mem.c | 12 ++++++++++++
@@ -22,7 +22,7 @@ z fragmentem .config generowanym przez kconfig.lua.
 + * HackerOS Cybersecurity: /dev/kmem i /dev/mem byly historycznie
 + * wektorem eskalacji uprawnien (arbitralny odczyt/zapis pamieci
 + * jadra przez uprzywilejowany, ale podatny na eskalacje, proces).
-+ * Ten znacznik jest uzywany przez build.lua/kconfig.lua jako
++ * Ten znacznik jest uzywany przez build.wren/kconfig.wren jako
 + * potwierdzenie, ze CONFIG_DEVKMEM=n i CONFIG_DEVMEM=n sa wymuszane
 + * na poziomie generowanego fragmentu .config dla tej konfiguracji.
 + */
