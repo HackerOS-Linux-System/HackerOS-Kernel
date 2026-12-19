@@ -1,0 +1,25 @@
+From: HackerOS Linux System <hackeros068@gmail.com>
+Subject: [PATCH] hackeros-cybersecurity: kernel.kptr_restrict domyslnie 2
+
+Upstream domyslnie nie ukrywa adresow jadra w %pK (kptr_restrict=0),
+co ulatwia obejscie KASLR w exploitach lokalnych. Edycja Cybersecurity
+ustawia wartosc 2 juz w jadrze (a nie dopiero po wczytaniu sysctl),
+wiec adresy sa ukryte od pierwszych sekund bootu.
+---
+
+--- a/lib/vsprintf.c
++++ b/lib/vsprintf.c
+@@ -849,7 +849,11 @@
+ 	return ptr_to_id(buf, end, ptr, spec);
+ }
+ 
++#ifdef CONFIG_HACKEROS_CYBERSECURITY
++int kptr_restrict __read_mostly = 2;
++#else
+ int kptr_restrict __read_mostly;
++#endif
+ EXPORT_SYMBOL_FOR_MODULES(kptr_restrict, "printf_kunit");
+ 
+ static noinline_for_stack
+-- 
+2.43.0
