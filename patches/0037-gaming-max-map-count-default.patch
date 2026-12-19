@@ -1,0 +1,27 @@
+From: HackerOS Linux System <hackeros068@gmail.com>
+Subject: [PATCH] hackeros-gaming: vm.max_map_count domyslnie INT_MAX-5
+
+Wiele gier (Proton/Wine, Star Citizen, Hogwarts Legacy, CS2 i inne)
+przekracza domyslny limit 65530 mapowan pamieci i crashuje sie.
+SteamOS ustawia 2147483642 przez sysctl; ten patch ustawia te sama
+wartosc jako domyslna w jadrze edycji Gaming, wiec dziala rowniez
+przed zaladowaniem /etc/sysctl.d (initramfs, kontenery, chroot).
+---
+
+--- a/mm/util.c
++++ b/mm/util.c
+@@ -781,7 +781,12 @@
+ int sysctl_overcommit_memory __read_mostly = OVERCOMMIT_GUESS;
+ static int sysctl_overcommit_ratio __read_mostly = 50;
+ static unsigned long sysctl_overcommit_kbytes __read_mostly;
++#ifdef CONFIG_HACKEROS_GAMING
++/* HackerOS Gaming: ta sama wartosc co SteamOS (INT_MAX - margines core dump) */
++int sysctl_max_map_count __read_mostly = INT_MAX - MAPCOUNT_ELF_CORE_MARGIN;
++#else
+ int sysctl_max_map_count __read_mostly = DEFAULT_MAX_MAP_COUNT;
++#endif
+ unsigned long sysctl_user_reserve_kbytes __read_mostly = 1UL << 17; /* 128MB */
+ unsigned long sysctl_admin_reserve_kbytes __read_mostly = 1UL << 13; /* 8MB */
+ 
+-- 
+2.43.0
