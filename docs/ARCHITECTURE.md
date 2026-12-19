@@ -1,66 +1,59 @@
-# HackerOS Kernel - Red Team Edition - Architektura
+# HackerOS Kernel - Architektura
 
 ## Przeglad
 
-HackerOS Kernel Red Team Edition to zmodyfikowane jadro Linux 7.1+ dostosowane
-do dystrybucji HackerOS skierowanej pod cybersecurity red team engagement.
-Jadro jest czesc immutable OS stack opartego na OSTree/debian-ostree.
+HackerOS Kernel to build system zmodyfikowanego jadra Linux 7.3 w trzech edycjach
+(**cybersecurity**, **gaming**, **official**) dla dystrybucji HackerOS. Jadro jest czescia
+immutable OS stack opartego na OSTree/debian-ostree.
 
-## Patchset (35 patchy)
+```
+hk-build --> tools/hkwren (host Wren) --> build.wren
+                                           |
+   config.hk + editions/<ed>.hk --> scripts/editions.wren (scalanie, interpolacja ${...})
+                                           |
+   [1] konfiguracja  [2] zaleznosci  [3] source.wren (kernel.org -> src/linux-X.Y-<ed>)
+   [4] patches.wren (apply_order edycji)   [5] kconfig.wren (.config + weryfikacja)
+   [6] compile.wren (make + modules_install)   [7] deb_package.wren (2x .deb)   [8] raport
+```
 
-### Warstwa 1: Cybersecurity foundation (0001-0016)
-Podstawowe hardening i forensics (oryginalny patchset cybersecurity edition).
+## Moduly (scripts/)
 
-### Warstwa 2: Red Team extensions (0017-0030)
-Ofensywne mozliwosci dla autoryzowanych penetration testerow:
+| Plik | Rola |
+|------|------|
+| `utils.wren` | logowanie, shell (`run`, `capture`, `bash` z pipefail), pliki, wersje jadra |
+| `hk_parser.wren` | parser formatu `.hk`, `HK.merge`, interpolacja `${sekcja.klucz}` |
+| `editions.wren` | lista edycji, menu interaktywne, ladowanie `config.hk` + `editions/<ed>.hk` |
+| `source.wren` | pobieranie/rozpakowanie zrodel (osobne drzewo na edycje), sha256, auto_latest |
+| `patches.wren` | nakladanie patchy wg `[patches].apply_order` (dry-run + marker edycji) |
+| `kconfig.wren` | mapy flag -> `CONFIG_*`, scalanie fragmentow, `olddefconfig`, **weryfikacja** |
+| `signing.wren` | klucze X.509 modulow per edycja, wstrzykniecie do `.config`, helper DKMS |
+| `runtime_hardening.wren` | sysctl.d, boot params, modprobe, modules-load, auditd |
+| `compile.wren` | `make bzImage modules`, `modules_install`, `headers_install` |
+| `deb_package.wren`, `deb_templates.wren` | pakiety `.deb` i skrypty maintainera |
+| `test_patches.wren` | test kompatybilnosci patchy (lista plikow wyciagana z patchy) |
+| `selftest.wren` | testy spojnosci konfiguracji wszystkich edycji |
 
-| Patch | Opis |
-|-------|------|
-| 0017 | CONFIG_HACKEROS_REDTEAM branding |
-| 0018 | Raw socket capability hooks |
-| 0019 | WiFi monitor mode + packet injection (mac80211) |
-| 0020 | AF_PACKET MMAP ring buffer (high-perf capture) |
-| 0021 | Netfilter MITM hooks (bettercap, mitmproxy) |
-| 0022 | USB HID emulation (Rubber Ducky, Bash Bunny) |
-| 0023 | ptrace forensics bez YAMA (memory analysis) |
-| 0024 | kprobes/uprobes extended (frida, bpftrace) |
-| 0025 | TUN/TAP multi-queue C2 tunneling |
-| 0026 | Crypto User API extended (hashcat, JtR) |
-| 0027 | Red Team Namespace (RTN) isolation |
-| 0028 | Bluetooth HCI monitor + BLE sniffing |
-| 0029 | NFQUEUE MITM extensions (SSL intercept) |
-| 0030 | perf events side-channel (Spectre research) |
+Host `tools/hkwren/hkwren.c` osadza VM Wren 0.4.0 (`third_party/wren`) i dodaje modul `hkos`
+z klasa `Sys` (uruchamianie komend, odczyt/zapis plikow, zmienne srodowiska, argumenty),
+bo Wren CLI nie potrafi uruchamiac procesow.
 
-### Warstwa 3: OSTree/immutable integration (0031-0035)
-Integracja z debian-ostree package managerem:
+## Patchset
 
-| Patch | Opis |
-|-------|------|
-| 0031 | dm-verity OSTree format (composefs) |
-| 0032 | overlayfs OSTree deployment model |
-| 0033 | IMA + OSTree boot verification |
-| 0034 | /sys/kernel/hackeros/ostree/ API |
-| 0035 | Marker pelnego buildu red team |
+Patche sa dobierane per edycja w `editions/<ed>.hk` (`[patches].apply_order`):
 
-## OSTree/debian-ostree integracja
+- **0001** branding (`CONFIG_HACKEROS_KERNEL`), **0036** symbole edycji
+  (`HACKEROS_OSTREE`, `HACKEROS_CYBERSECURITY`, `HACKEROS_GAMING`, `HACKEROS_OFFICIAL` w
+  `init/Kconfig.hackeros`) - wspolne dla wszystkich.
+- **0002-0016** cybersecurity foundation; **0017-0030** red team (tylko cybersecurity);
+- **0031-0034** OSTree/immutable (wszystkie edycje); **0035** marker pelnego buildu red team;
+- **0037** `vm.max_map_count` = INT_MAX-5 domyslnie, **0038** `split_lock_mitigate` = 0 (gaming);
+- **0039** `kptr_restrict` = 2 domyslnie (cybersecurity).
 
-HackerOS Immutable Edition uzywa debian-ostree (odpowiednik rpm-ostree
-dla Debiana) jako package manager. System jest immutable - system bazowy
-jest read-only, zmiany sa atomowe przez OSTree commits.
-
-Jadro dostarcza:
-- dm-verity z OSTree hash tree format (patch 0031)
-- composefs-compatible overlayfs (patch 0032)
-- IMA weryfikacja OSTree commits (patch 0033)
-- sysfs API dla debian-ostree (patch 0034)
+Patche 0031-0034 uzywaja `CONFIG_HACKEROS_OSTREE`; symbol ten byl wczesniej uzywany, ale
+nigdzie niezdefiniowany (kod byl po cichu wylaczany) - 0036 go definiuje. Po wlaczeniu wyszedl
+blad w 0032 (komentarz konczacy sie `*/` w srodku), ktory poprawiono.
 
 ## Wersja jadra
 
-Wersja jadra jest konfigurowana w `config.hk` sekcja `[source]`:
-```
-[source]
--> base_version => 7.1
--> auto_latest  => false
-```
-
-Aby przestawic na nowsza wersje, zmien `base_version` i rebuild.
+`config.hk` -> `[source]`: `base_version => "7.3"`, `auto_latest => false`,
+`min_version => 7.3`. Wersja jest kontrolowana recznie; procedura aktualizacji w `README.md`.
